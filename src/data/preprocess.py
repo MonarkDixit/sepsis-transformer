@@ -108,17 +108,21 @@ def encoded_static_rows(data, stats):
     return pd.DataFrame(
         {
             "patient_id": data["patient_id"],
-            "Age": (data["Age"] - stats["static"]["Age"]["mean"])
-            / stats["static"]["Age"]["std"],
+            "Age": (
+                (data["Age"] - stats["static"]["Age"]["mean"])
+                / stats["static"]["Age"]["std"]
+            ).fillna(0),
             "Gender": data["Gender"],
             "Unit1": data["Unit1"].fillna(0),
             "Unit2": data["Unit2"].fillna(0),
             "Unit_missing": unit_missing.astype("int8"),
             "HospAdmTime": (
-                data["HospAdmTime"]
-                - stats["static"]["HospAdmTime"]["mean"]
-            )
-            / stats["static"]["HospAdmTime"]["std"],
+                (
+                    data["HospAdmTime"]
+                    - stats["static"]["HospAdmTime"]["mean"]
+                )
+                / stats["static"]["HospAdmTime"]["std"]
+            ).fillna(0),
         }
     )
 
