@@ -1,6 +1,10 @@
 .venv/
-data/
-results/predictions/
+/data/
+/results/
+/wandb/
+/checkpoints/
+*.pt
+notebooks/_*.py
 __pycache__/
 .ipynb_checkpoints/
 .DS_Store
