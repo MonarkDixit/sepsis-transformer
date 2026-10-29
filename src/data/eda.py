@@ -8,7 +8,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from load import load_set
+from src.data.load import load_set
 
 
 ROOT = Path(__file__).resolve().parents[2]

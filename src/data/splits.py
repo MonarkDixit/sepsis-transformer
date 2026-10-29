@@ -5,11 +5,11 @@ from pathlib import Path
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
-from load import load_set
+from src.data.load import load_set
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PROCESSED = ROOT / "data" / "processed"
+CONFIGS = ROOT / "configs"
 METRICS = ROOT / "results" / "metrics"
 
 
@@ -47,8 +47,8 @@ def main():
         "B_test": sorted(metrics_b.index),
     }
 
-    PROCESSED.mkdir(parents=True, exist_ok=True)
-    (PROCESSED / "splits.json").write_text(
+    CONFIGS.mkdir(parents=True, exist_ok=True)
+    (CONFIGS / "splits.json").write_text(
         json.dumps(splits, indent=2) + "\n",
         encoding="utf-8",
     )

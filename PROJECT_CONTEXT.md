@@ -47,25 +47,54 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
 2. **Hospital A:** 70% train / 15% validation / 15% test, stratified by whether the patient ever has `SepsisLabel = 1`, random seed 42. **Hospital B:** entire set is an external test set. Reason: matches the challenge's cross-site generalization question.
 3. **No tuning on test data.** Hyperparameters, early stopping and decision thresholds use hospital A validation only. Hospital A test and hospital B are touched only for final evaluation.
 4. **Normalization statistics** (mean and std per variable) are computed on hospital A train only and saved to `data/processed/norm_stats.json`, then applied to every split.
-5. **Physiologically implausible values** are clipped to agreed ranges. Ranges: TO BE FILLED in the preprocessing step.
-6. **Causality.** A prediction for hour t may use only rows up to and including hour t.
+5. **Outlier clipping.** Each dynamic variable is clipped to its 0.1th and 99.9th percentile of observed values in hospital A train. Reason: data-driven, reproducible, no hand-made range table. Clip bounds are saved with the normalization stats.
+6. **Causality.** A prediction for hour t may use only rows up to and including hour t. Forward fill only, never backward fill, never across patients.
 7. **Decision threshold** for binary metrics and the utility score is chosen to maximize utility on hospital A validation, then fixed.
+8. **Record-length leak (decided 2026-10-29, Option 1).** EDA showed the dataset construction leaks the label through record length: in hospital A, 34.9% of ever-septic patients have records longer than 60 hours versus 0.03% of never-septic patients (B: 33.5% vs 1.2%), and septic records end 8 to 9 hours after the first positive label. Any feature revealing position in the record (ICULOS, absolute hour, history length) lets a model predict sepsis from record length. Therefore:
+   - `ICULOS` is excluded from model inputs. Absolute hour is never a feature.
+   - Baselines use current-hour features only (no cumulative counts, no time-in-record).
+   - The transformer sees a fixed 48-hour lookback window, (t-48, t], with observation times expressed relative to the current hour (values in [-47, 0]).
+   - Baselines are also trained once WITH `ICULOS` (feature set `with_iculos`) only to measure how much the leak inflates scores. These runs are reported as a leak analysis, never as the main result.
+   - Records are NOT truncated at 60 hours, because that would delete most positive hours of long-stay septic patients.
+9. **Patients positive at hour 0** (203 in A, 223 in B) are kept, as in the Challenge. No early warning is possible for them; mention this in the report.
+11. **EtCO2 dropped (decided 2026-10-29).** EtCO2 has zero observed values in hospital A (so no clip bounds, mean or std can be computed from A_train) but about 8% observed hours in hospital B. A model trained on A could never learn to use it, and at B test time it would only inject an untrained input. It is removed from all formats, leaving 33 dynamic variables. This is a cross-site difference worth reporting.
+12. **Time axis.** `ICULOS` always increases by exactly 1 per row, with a constant per-patient offset (records may start a few hours after ICU admission). The row index `hour` is the prediction time.
 
 ## 6. Shared interfaces (do not change without updating this file)
 
 ### 6.1 Split file
-`data/processed/splits.json`: `{"A_train": [...], "A_val": [...], "A_test": [...], "B_test": [...]}`, each a list of patient IDs (file stem, for example `p000001`).
+`configs/splits.json` (committed to git so both machines use identical IDs): `{"A_train": [...], "A_val": [...], "A_test": [...], "B_test": [...]}`, each a sorted list of patient IDs (file stem, for example `p000001`). Sizes: 14,235 / 3,050 / 3,051 / 20,000. Septic: 8.80% / 8.79% / 8.82% / 5.71%. Built by `src/data/splits.py` (stratified by ever-septic, random_state=42).
 
-### 6.2 Grid format (baselines)
-TO BE FILLED in the preprocessing step: file path, columns, forward-fill rule, missingness masks.
+### 6.2 Variable groups
+- Dynamic (33): vitals HR, O2Sat, Temp, SBP, MAP, DBP, Resp; labs BaseExcess, HCO3, FiO2, pH, PaCO2, SaO2, AST, BUN, Alkalinephos, Calcium, Chloride, Creatinine, Bilirubin_direct, Glucose, Lactate, Magnesium, Phosphate, Potassium, Bilirubin_total, TroponinI, Hct, Hgb, PTT, WBC, Fibrinogen, Platelets.
+- Static (5): Age, Gender, Unit1, Unit2, HospAdmTime.
+- Excluded from inputs: ICULOS (leak, see decision 8), kept only in the grid for the `with_iculos` leak analysis. EtCO2 (never observed in hospital A, see decision 11), dropped entirely.
+- `data/processed/variables.json` maps each dynamic variable to an integer index 0 to 32 (order above).
 
-### 6.3 Triplet format (transformer)
-TO BE FILLED in the preprocessing step: file path, fields (patient_id, time, variable index, normalized value), hourly labels, variable index mapping.
+### 6.3 Preprocessing stats
+`data/processed/preprocess_stats.json`: per dynamic variable, clip low/high (0.1th/99.9th percentile), then mean and std after clipping; per static continuous variable (Age, HospAdmTime), mean and std; ICULOS mean and std. All computed on A_train only.
+- Dynamic variables: computed over all observed (non-NaN) A_train values.
+- Age, HospAdmTime: one value per A_train patient (patient-weighted), so long stays do not count more.
+- ICULOS: computed over all A_train patient-hours, matching how it is used (an hourly feature).
+- Std uses the population definition (ddof=0), matching scikit-learn's StandardScaler.
 
-### 6.4 Predictions file (every model must write this)
+### 6.4 Grid format (baselines)
+`data/processed/grid_<split>.parquet`, one row per patient-hour, sorted by patient_id then hour. Columns:
+- `patient_id`, `hour`, `y` (SepsisLabel)
+- for each dynamic variable `<v>`: `<v>` = clipped, z-scored value, forward-filled within patient, NaN if never observed so far; `<v>_measured` = 1 if observed this hour else 0; `<v>_hours_since` = hours since last observation, capped at 24, and 24 if never observed.
+- static: `Age`, `HospAdmTime` z-scored; `Gender`; `Unit1`, `Unit2` with NaN filled as 0 plus `Unit_missing` = 1 if both were NaN.
+- `ICULOS` z-scored (leak analysis only; never used by the main models).
+
+### 6.5 Triplet format (transformer)
+- `data/processed/triplets_<split>.parquet`: one row per observed dynamic value, columns `patient_id`, `hour`, `var_idx` (0 to 32), `value` (clipped, z-scored). No ICULOS, no EtCO2, no static variables.
+- `data/processed/static_<split>.parquet`: one row per patient: `patient_id`, `Age`, `Gender`, `Unit1`, `Unit2`, `Unit_missing`, `HospAdmTime` (same encoding as the grid).
+- `data/processed/labels_<split>.parquet`: one row per patient-hour: `patient_id`, `hour`, `y`.
+- The model builds the 48-hour window and relative times itself (decision 8).
+
+### 6.6 Predictions file (every model must write this)
 `results/predictions/<model>_<split>.csv` with columns `patient_id, hour, y_true, y_prob`. One row per patient-hour, every hour of every patient in that split.
 
-### 6.5 Evaluator
+### 6.7 Evaluator
 `src/eval/evaluate.py` reads a predictions file and reports AUROC, AUPRC (primary), precision, recall, F1 at the fixed threshold, and normalized utility computed with `third_party/evaluate_sepsis_score.py`. Writes `results/metrics/<model>_<split>.json` and ROC and precision-recall plots.
 
 ## 7. Repo layout
@@ -90,6 +119,7 @@ docs/           proposal/, interim_report/ (report figures go in interim_report/
 - Never silently change versions, defaults, or design decisions. List every deviation explicitly.
 - When unsure about a library's behavior, read its installed source code and quote the relevant lines with file paths instead of guessing.
 - Do not install or change packages unless the prompt says so.
+- `src` is a package. Import with absolute paths from the repo root (`from src.data.load import load_set`) and run every script as a module from the repo root (`python -m src.data.preprocess`, `python -m notebooks._check`). Every script keeps its work inside `main()` behind `if __name__ == "__main__":` so importing it has no side effects.
 - Never commit. Never run `git add .`.
 - If something fails, stop and report the full error. Do not try workarounds unless asked.
 - At the end of every task, list every file created or modified.
