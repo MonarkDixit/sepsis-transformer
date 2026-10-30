@@ -1,4 +1,5 @@
 """Create publication-ready interim-report figures and baseline tables."""
+import json
 from pathlib import Path
 
 import joblib
@@ -27,12 +28,13 @@ RESULTS = ROOT / "results"
 CHECKPOINTS = ROOT / "checkpoints"
 STATIC = ["Age", "Gender", "Unit1", "Unit2", "HospAdmTime"]
 INPUTS = DYNAMIC + STATIC
-MODELS = ["logreg", "xgb", "logreg_iculos", "xgb_iculos"]
+MODELS = ["logreg", "xgb", "logreg_iculos", "xgb_iculos", "transformer"]
 MODEL_LABELS = {
     "logreg": "Logistic regression",
     "xgb": "XGBoost",
     "logreg_iculos": "Logistic regression + ICULOS",
     "xgb_iculos": "XGBoost + ICULOS",
+    "transformer": "Transformer",
 }
 SPLIT_HOSPITALS = {"A_test": "Hospital A test", "B_test": "Hospital B test"}
 
@@ -180,6 +182,11 @@ def plot_roc_pr(summary):
                 raise ValueError(f"AUPRC mismatch for {model} {split}.")
 
             linestyle = "--" if model.endswith("_iculos") else "-"
+            plot_options = (
+                {"color": "black", "linewidth": 2}
+                if model == "transformer"
+                else {}
+            )
             false_positive_rate, true_positive_rate, _ = roc_curve(
                 y_true, y_prob
             )
@@ -188,6 +195,7 @@ def plot_roc_pr(summary):
                 true_positive_rate,
                 linestyle=linestyle,
                 label=f"{MODEL_LABELS[model]} (AUROC {auroc:.3f})",
+                **plot_options,
             )
             precision, recall, _ = precision_recall_curve(y_true, y_prob)
             axes[1, column].plot(
@@ -195,6 +203,7 @@ def plot_roc_pr(summary):
                 precision,
                 linestyle=linestyle,
                 label=f"{MODEL_LABELS[model]} (AUPRC {auprc:.3f})",
+                **plot_options,
             )
 
         axes[0, column].plot(
@@ -266,9 +275,15 @@ def write_tables(summary):
         ],
     ].copy()
     table["model"] = table["model"].map(
-        lambda name: f"{name} (leak analysis)"
-        if name.endswith("_iculos")
-        else name
+        lambda name: (
+            "Transformer"
+            if name == "transformer"
+            else (
+                f"{name} (leak analysis)"
+                if name.endswith("_iculos")
+                else name
+            )
+        )
     )
     numeric = table.select_dtypes(include="number").columns
     table[numeric] = table[numeric].round(3)
@@ -287,6 +302,34 @@ def write_tables(summary):
         lines.append("| " + " | ".join(values) + " |")
     (TABLES / "baselines.md").write_text(
         "\n".join(lines) + "\n", encoding="utf-8"
+    )
+
+
+def load_summary():
+    summary = pd.read_csv(RESULTS / "metrics" / "baselines_summary.csv")
+    transformer_rows = []
+    for split in ["A_test", "B_test"]:
+        metrics = json.loads(
+            (
+                RESULTS / "metrics" / f"transformer_{split}.json"
+            ).read_text(encoding="utf-8")
+        )
+        transformer_rows.append(
+            {
+                "model": "transformer",
+                "split": split,
+                "auroc": metrics["auroc"],
+                "auprc": metrics["auprc"],
+                "precision": metrics["precision"],
+                "recall": metrics["recall"],
+                "f1": metrics["f1"],
+                "utility": metrics["normalized_utility"],
+                "threshold": metrics["threshold"],
+            }
+        )
+    return pd.concat(
+        [summary, pd.DataFrame(transformer_rows)],
+        ignore_index=True,
     )
 
 
@@ -311,7 +354,7 @@ def main():
     plot_stay_lengths(stays)
     plot_onsets(onsets)
 
-    summary = pd.read_csv(RESULTS / "metrics" / "baselines_summary.csv")
+    summary = load_summary()
     comparisons = plot_roc_pr(summary)
     iculos_rank = plot_xgb_importance()
     write_tables(summary)

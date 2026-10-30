@@ -8,3 +8,5 @@
 | logreg_iculos (leak analysis) | B_test | 0.727 | 0.055 | 0.059 | 0.384 | 0.103 | 0.214 | 0.496 |
 | xgb_iculos (leak analysis) | A_test | 0.828 | 0.122 | 0.072 | 0.692 | 0.130 | 0.440 | 0.484 |
 | xgb_iculos (leak analysis) | B_test | 0.778 | 0.060 | 0.066 | 0.398 | 0.113 | 0.242 | 0.484 |
+| Transformer | A_test | 0.808 | 0.096 | 0.060 | 0.721 | 0.111 | 0.403 | 0.405 |
+| Transformer | B_test | 0.765 | 0.049 | 0.044 | 0.559 | 0.082 | 0.212 | 0.405 |
