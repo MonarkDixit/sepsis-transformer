@@ -19,6 +19,12 @@ Deliverables: proposal (done), interim report (due 2026-10-30), presentation and
 
 Handoff for the transformer: Keegan develops and smoke-tests on a subset on his Mac, pushes to `keegan/transformer`, and Monark pulls the branch and runs full training on his GPU. Therefore the transformer code must pick its device automatically (CUDA, then MPS, then CPU) and must not hard-code any device or OS-specific path.
 
+**Update 2026-10-30 (agreed by both):** Keegan writes all transformer model code and owns it. Monark does not write transformer code. Workflow for the interim report (due 2026-10-30 23:59):
+1. Keegan pushes his code to branch `keegan/transformer` on GitHub and messages Monark.
+2. Monark's assistant reviews the branch (interfaces in sections 6.5 and 6.6, decision 8, no leakage, runs from the repo root, device selection).
+3. Monark pulls the branch into Cursor and runs the full training on his GPU. He does not change Keegan's model code; any needed fix goes back to Keegan, or is agreed with him and recorded.
+4. Whatever result that run produces goes into the interim report, labeled preliminary. In the report, the transformer design and code are credited to Keegan; Monark is credited only with running the training on his GPU.
+
 Note: these roles differ from the proposal (proposal: Monark owned the transformer, Keegan owned data and baselines). Reason: schedule (Keegan unavailable on 2026-10-29) and hardware (only Monark has a CUDA GPU). Record this in the interim report under "Challenges and changes".
 
 ## 3. Environment
@@ -27,7 +33,7 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
 - Monark: Windows 10, PowerShell, Python 3.10, NVIDIA GeForce RTX 4060 Laptop GPU (8 GB), driver 610.78, CUDA driver version 13.3 (supports PyTorch CUDA 12.x builds). Call `.venv\Scripts\python.exe` directly.
 - Keegan: Mac, `.venv/bin/python`. No CUDA.
 - Code must be cross-platform: use `pathlib` for paths, no hard-coded drive letters or slashes.
-- Packages: pandas, numpy, scikit-learn, xgboost, matplotlib, pyarrow, jupyter. PyTorch to be added for the transformer (CUDA build on Monark's machine, default build on Keegan's Mac).
+- Packages: pandas, numpy, scikit-learn, xgboost, matplotlib, pyarrow, jupyter, torch. Monark: torch 2.14.1+cu132 (CUDA 13.2 build, works with driver CUDA 13.3), installed from the PyTorch cu132 index; torchvision 0.29.2 came with it and is unused. Keegan: default torch build on Mac.
 - `requirements.txt` lists top-level packages only. Do not use `pip freeze` for it (it adds Windows-only packages).
 - Installed versions (Monark, 2026-10-29): pandas 2.3.3, numpy 2.2.6, scikit-learn 1.7.2, xgboost 3.2.0, matplotlib 3.10.9, pyarrow 25.0.1.
 - `.gitignore` patterns for top-level folders are anchored with a leading slash (`/data/`, `/results/`). Reason: an unanchored `data/` also ignores `src/data/`, which silently dropped our data code from git.
@@ -96,6 +102,29 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
 
 ### 6.7 Evaluator
 `src/eval/evaluate.py` reads a predictions file and reports AUROC, AUPRC (primary), precision, recall, F1 at the fixed threshold, and normalized utility computed with `third_party/evaluate_sepsis_score.py`. Writes `results/metrics/<model>_<split>.json` and ROC and precision-recall plots.
+
+### 6.8 Transformer (suggested design, owner: Keegan)
+A suggested starting point following the STraTS design (Tipirneni and Reddy 2022). Keegan owns the transformer and may deviate; every deviation is written down with its reason. The hard rules are the interfaces (sections 6.5 and 6.6) and decision 8 (48-hour window, relative time, no absolute hour). If code is copied from the STraTS repository, it goes in `third_party/strats/` with its license; otherwise the paper is cited.
+
+**Sample.** One sample = (patient p, hour t), for every row of `labels_<split>.parquet`. Input = all triplets of p with `hour` in [t-47, t] (a 48-hour window), the 512 most recent if more. Relative time = (hour - t) / 48, so values are in [-47/48, 0]. Absolute hour is never an input. A special token is always prepended: `var_idx` = 33 (reserved, not a real variable), value 0, relative time 0, so a window is never empty. Target = `y` at (p, t). Static input = the 6 columns of `static_<split>.parquet`.
+
+**Model.**
+- Triplet embedding = variable embedding (Embedding(34, d)) + value embedding + time embedding. Value and time embeddings are separate continuous value embeddings (CVE): Linear(1, 8) -> tanh -> Linear(8, d, bias=False).
+- Encoder: nn.TransformerEncoder, 2 layers, d = 64, 4 heads, feed-forward 128, dropout 0.2, batch_first, key padding mask.
+- Pooling: attention pooling over tokens: score = Linear(d, 1)(tanh(Linear(d, d)(h))), masked softmax over non-padding tokens, weighted sum.
+- Static: Linear(6, d) -> ReLU.
+- Head: concat(pooled, static) -> Linear(2d, d) -> ReLU -> Dropout(0.2) -> Linear(d, 1) logit.
+
+**Training.**
+- Each epoch: all positive A_train hours plus a fresh random 20% of negative A_train hours (seeded per epoch). Loss: BCEWithLogitsLoss with pos_weight = sampled negatives / positives for that epoch.
+- AdamW, lr 5e-4, weight decay 1e-4, batch 256, gradient clipping at norm 1.0, fp32.
+- Max 15 epochs, early stopping on full A_val AUPRC with patience 3; keep the best checkpoint.
+- Seed 42 (torch, numpy, random). Device: cuda, then mps, then cpu.
+- Log per epoch: train loss, A_val loss (unweighted BCE), A_val AUROC and AUPRC, epoch time.
+
+**Outputs.** `results/predictions/transformer_<split>.csv` for A_val, A_test, B_test (every labels row), then the standard evaluator, A_val first. History in `results/metrics/transformer_history.json`, loss curve in `results/figures/transformer_loss.png`, checkpoint in `checkpoints/transformer_v0.pt`.
+
+**Known limitation.** The number of observations in a window grows during the first 48 hours of a record, so the model can roughly tell "early in the record" from "later". It cannot tell 50 hours from 300, so the 60-hour leak is blocked, but this weaker timing signal remains (the baselines have the same property through the 24-hour cap on hours_since). Mention it in the report.
 
 ## 7. Repo layout
 
