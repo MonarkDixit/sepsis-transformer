@@ -1,0 +1,20 @@
+{
+  "model": {
+    "d_model": 64,
+    "num_layers": 2,
+    "num_heads": 4,
+    "ff_multiplier": 2,
+    "dropout": 0.2,
+    "time_scale_hours": 48.0
+  },
+  "training": {
+    "batch_size": 256,
+    "learning_rate": 0.0005,
+    "weight_decay": 0.01,
+    "max_epochs": 30,
+    "patience": 3,
+    "negative_fraction": 1.0,
+    "seed": 42,
+    "num_workers": 0
+  }
+}
