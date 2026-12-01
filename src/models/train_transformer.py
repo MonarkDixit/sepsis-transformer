@@ -24,6 +24,18 @@ Usage (from the repo root):
   python -m src.models.train_transformer                                   # full run
   python -m src.models.train_transformer --train-frac 0.05 --max-epochs 1  # smoke run
   python -m src.models.train_transformer --overfit-batches 2               # overfit check only
+
+  # Tuning run: validation only, so the test sets stay untouched.
+  python -m src.models.train_transformer --model-name tune_cos --lr-schedule cosine \
+      --max-epochs 10 --eval-splits A_val
+  # Seeded final run and ablations.
+  python -m src.models.train_transformer --model-name transformer_seed43 --seed 43
+  python -m src.models.train_transformer --model-name transformer_L1_seed42 --num-layers 1
+  python -m src.models.train_transformer --model-name transformer_notime_seed42 --no-time-embedding
+
+Command-line settings override configs/transformer.json and are recorded in
+results/metrics/<model>_run.json. The cosine schedule decays the learning rate
+to 0 over --max-epochs, so pair it with a small --max-epochs (for example 10).
 """
 import argparse
 import json
@@ -62,7 +74,10 @@ GRAD_CLIP_NORM = 1.0
 
 # ---------------------------------------------------------------- setup
 
-def select_device():
+def select_device(preferred="auto"):
+    """CUDA, then MPS, then CPU, unless a specific device is requested."""
+    if preferred != "auto":
+        return torch.device(preferred)
     if torch.cuda.is_available():
         return torch.device("cuda")
     if torch.backends.mps.is_available():
@@ -74,6 +89,34 @@ def set_seed(seed):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+
+
+def release_cached_gpu_memory(device):
+    """Return cached CUDA memory to the driver.
+
+    On Windows laptops, memory left cached after the validation pass can push
+    the next epoch past the card's 8 GB, and the driver then silently spills
+    into shared system memory, which made epochs 2+ about 7x slower than
+    epoch 1. Releasing the cache between phases keeps training on the GPU.
+    """
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+
+def gpu_peak_mb(device):
+    if device.type != "cuda":
+        return None
+    peak = torch.cuda.max_memory_reserved(device) / 2**20
+    torch.cuda.reset_peak_memory_stats(device)
+    return round(peak, 1)
+
+
+def cosine_lr_lambda(total_steps):
+    """Multiplier for LambdaLR: cosine decay from 1 to 0 over total_steps."""
+    def factor(step):
+        progress = min(step / max(total_steps, 1), 1.0)
+        return 0.5 * (1.0 + np.cos(np.pi * progress))
+    return factor
 
 
 def choose_training_patients(fraction):
@@ -161,7 +204,7 @@ def predict_logits(model, dataset, device, num_workers=0):
     return logits
 
 
-def train_one_epoch(model, loader, optimizer, loss_fn, device, max_batches=None):
+def train_one_epoch(model, loader, optimizer, loss_fn, device, max_batches=None, scheduler=None):
     model.train()
     total_loss = 0.0
     seen = 0
@@ -179,6 +222,8 @@ def train_one_epoch(model, loader, optimizer, loss_fn, device, max_batches=None)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP_NORM)
         optimizer.step()
+        if scheduler is not None:
+            scheduler.step()
         total_loss += loss.item() * len(targets)
         seen += len(targets)
     return total_loss / max(seen, 1), seen
@@ -312,38 +357,89 @@ def write_json(path, data):
 
 # ---------------------------------------------------------------- main
 
-def main():
+def parse_args():
     parser = argparse.ArgumentParser(description="Train the sepsis transformer.")
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
-    parser.add_argument("--train-frac", type=float, default=1.0,
+    parser.add_argument("--model-name", default="transformer",
+                        help="Names every output file (predictions, metrics, checkpoint).")
+    parser.add_argument("--seed", type=int, default=None, help="Override training.seed.")
+    parser.add_argument("--eval-splits", nargs="+", default=EVAL_SPLITS, choices=EVAL_SPLITS,
+                        help="Splits to predict and evaluate. Use 'A_val' alone for tuning runs.")
+    parser.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"],
+                        help="Default picks CUDA, then MPS, then CPU.")
+
+    tuning = parser.add_argument_group("tuning (override configs/transformer.json)")
+    tuning.add_argument("--learning-rate", type=float, default=None)
+    tuning.add_argument("--weight-decay", type=float, default=None)
+    tuning.add_argument("--dropout", type=float, default=None)
+    tuning.add_argument("--lr-schedule", choices=["none", "cosine"], default=None,
+                        help="cosine decays the learning rate to 0 over --max-epochs.")
+    tuning.add_argument("--max-epochs", type=int, default=None)
+    tuning.add_argument("--negative-fraction", type=float, default=None,
+                        help="Share of negative hours sampled per epoch.")
+
+    ablation = parser.add_argument_group("ablations")
+    ablation.add_argument("--num-layers", type=int, default=None)
+    ablation.add_argument("--no-time-embedding", action="store_true")
+
+    checks = parser.add_argument_group("smoke tests and checks")
+    checks.add_argument("--train-frac", type=float, default=1.0,
                         help="Fraction of A_train patients to train on (same rule as the baselines).")
-    parser.add_argument("--max-epochs", type=int, default=None, help="Override training.max_epochs.")
-    parser.add_argument("--negative-fraction", type=float, default=None,
-                        help="Override training.negative_fraction (share of negative hours sampled per epoch).")
-    parser.add_argument("--max-train-batches", type=int, default=None,
-                        help="Stop each epoch after this many batches (smoke tests).")
-    parser.add_argument("--overfit-batches", type=int, default=0,
+    checks.add_argument("--max-train-batches", type=int, default=None,
+                        help="Stop each epoch after this many batches.")
+    checks.add_argument("--overfit-batches", type=int, default=0,
                         help="Only run the overfit check on this many batches, then exit.")
-    parser.add_argument("--overfit-steps", type=int, default=500)
-    parser.add_argument("--causality-samples", type=int, default=200)
-    parser.add_argument("--model-name", default="transformer")
-    args = parser.parse_args()
+    checks.add_argument("--overfit-steps", type=int, default=500)
+    checks.add_argument("--causality-samples", type=int, default=200)
+    return parser.parse_args()
+
+
+def build_config(args):
+    """Load the JSON config and apply command-line overrides."""
+    config = load_config(args.config)
+    model_config, training = config["model"], config["training"]
+    training.setdefault("lr_schedule", "none")
+    overrides = {
+        ("training", "seed"): args.seed,
+        ("training", "learning_rate"): args.learning_rate,
+        ("training", "weight_decay"): args.weight_decay,
+        ("training", "lr_schedule"): args.lr_schedule,
+        ("training", "max_epochs"): args.max_epochs,
+        ("training", "negative_fraction"): args.negative_fraction,
+        ("model", "dropout"): args.dropout,
+        ("model", "num_layers"): args.num_layers,
+        ("model", "use_time_embedding"): False if args.no_time_embedding else None,
+    }
+    for (section, key), value in overrides.items():
+        if value is not None:
+            config[section][key] = value
+
     if not 0 < args.train_frac <= 1:
         raise ValueError("--train-frac must be in the interval (0, 1].")
-
-    config = load_config(args.config)
-    training = config["training"]
-    if args.max_epochs is not None:
-        training["max_epochs"] = args.max_epochs
-    if args.negative_fraction is not None:
-        training["negative_fraction"] = args.negative_fraction
     if not 0 < training["negative_fraction"] <= 1:
         raise ValueError("negative_fraction must be in the interval (0, 1].")
+    if not 0 <= model_config["dropout"] < 1:
+        raise ValueError("dropout must be in the interval [0, 1).")
+    if model_config["num_layers"] < 1:
+        raise ValueError("num_layers must be at least 1.")
+    return config
+
+
+def main():
+    args = parse_args()
+    eval_splits = [split for split in EVAL_SPLITS if split in args.eval_splits]
+    if "A_val" not in eval_splits:
+        raise ValueError("--eval-splits must include A_val, which sets the decision threshold.")
+    config = build_config(args)
+    training = config["training"]
 
     total_started = time.monotonic()
     set_seed(training["seed"])
-    device = select_device()
-    print(f"device={device}, torch={torch.__version__}")
+    device = select_device(args.device)
+    print(f"device={device}, torch={torch.__version__}, model_name={args.model_name}, "
+          f"seed={training['seed']}")
+    print(f"model={json.dumps(config['model'])}")
+    print(f"training={json.dumps(training)}")
     for folder in (PREDICTIONS, METRICS, FIGURES, CHECKPOINTS):
         folder.mkdir(parents=True, exist_ok=True)
 
@@ -373,6 +469,7 @@ def main():
     history_path = METRICS / f"{args.model_name}_history.json"
 
     rng = np.random.default_rng(training["seed"])
+    scheduler = None
     history = []
     best_auprc = -np.inf
     best_epoch = 0
@@ -380,23 +477,36 @@ def main():
 
     for epoch in range(1, training["max_epochs"] + 1):
         epoch_started = time.monotonic()
+        batches = length_bucketed_batches(
+            epoch_indices(train_set, negative_fraction, rng),
+            train_set.window_lengths(),
+            training["batch_size"],
+            rng,
+        )
+        if scheduler is None and training["lr_schedule"] == "cosine":
+            steps_per_epoch = len(batches)
+            if args.max_train_batches is not None:
+                steps_per_epoch = min(steps_per_epoch, args.max_train_batches)
+            scheduler = torch.optim.lr_scheduler.LambdaLR(
+                optimizer, cosine_lr_lambda(steps_per_epoch * training["max_epochs"])
+            )
+        learning_rate = optimizer.param_groups[0]["lr"]
         loader = DataLoader(
             train_set,
-            batch_sampler=length_bucketed_batches(
-                epoch_indices(train_set, negative_fraction, rng),
-                train_set.window_lengths(),
-                training["batch_size"],
-                rng,
-            ),
+            batch_sampler=batches,
             collate_fn=collate_batch,
             num_workers=training["num_workers"],
         )
         train_loss, seen = train_one_epoch(
-            model, loader, optimizer, loss_fn, device, args.max_train_batches
+            model, loader, optimizer, loss_fn, device, args.max_train_batches, scheduler
         )
         train_seconds = time.monotonic() - epoch_started
+        train_peak = gpu_peak_mb(device)
+        release_cached_gpu_memory(device)
 
         val_logits = predict_logits(model, val_set, device, training["num_workers"])
+        val_peak = gpu_peak_mb(device)
+        release_cached_gpu_memory(device)
         val_prob = sigmoid(val_logits)
         row = {
             "epoch": epoch,
@@ -405,8 +515,11 @@ def main():
             "val_loss": weighted_bce(val_logits, val_set.sample_y, pos_weight),
             "val_auprc": float(average_precision_score(val_set.sample_y, val_prob)),
             "val_auroc": float(roc_auc_score(val_set.sample_y, val_prob)),
+            "learning_rate_start": learning_rate,
             "train_seconds": train_seconds,
             "epoch_seconds": time.monotonic() - epoch_started,
+            "gpu_peak_mb_train": train_peak,
+            "gpu_peak_mb_val": val_peak,
         }
         history.append(row)
         improved = row["val_auprc"] > best_auprc
@@ -421,10 +534,12 @@ def main():
         else:
             epochs_without_improvement += 1
         write_json(history_path, history)
+        memory = (f" gpu_peak_mb train={train_peak} val={val_peak}"
+                  if train_peak is not None else "")
         print(f"epoch {epoch}: train_loss={train_loss:.4f} val_loss={row['val_loss']:.4f} "
               f"val_auprc={row['val_auprc']:.4f} val_auroc={row['val_auroc']:.4f} "
-              f"samples={seen} seconds={row['epoch_seconds']:.1f}"
-              f"{' (best, saved)' if improved else ''}")
+              f"lr={learning_rate:.2e} samples={seen} seconds={row['epoch_seconds']:.1f}"
+              f"{memory}{' (best, saved)' if improved else ''}", flush=True)
         if epochs_without_improvement >= training["patience"]:
             print(f"early stopping: no A_val AUPRC improvement for {training['patience']} epochs")
             break
@@ -440,9 +555,10 @@ def main():
         raise RuntimeError("Causality check failed; predictions were not written.")
 
     summary_rows = []
-    for split in EVAL_SPLITS:
+    for split in eval_splits:
         dataset = val_set if split == "A_val" else TripletWindowDataset(split)
         probabilities = sigmoid(predict_logits(model, dataset, device, training["num_workers"]))
+        release_cached_gpu_memory(device)
         write_predictions(args.model_name, split, dataset, probabilities)
         metrics = evaluate(args.model_name, split)
         print(f"{args.model_name} {split}: AUROC={metrics['auroc']:.6f}, "
@@ -462,15 +578,18 @@ def main():
     summary = pd.DataFrame(summary_rows)
     summary.to_csv(METRICS / f"{args.model_name}_summary.csv", index=False)
     write_json(METRICS / f"{args.model_name}_run.json", {
+        "model_name": args.model_name,
         "device": str(device),
         "torch_version": torch.__version__,
         "config": config,
+        "eval_splits": eval_splits,
         "train_frac": args.train_frac,
         "train_patients": patient_count,
         "train_samples": len(train_set),
         "max_train_batches": args.max_train_batches,
         "pos_weight": pos_weight,
         "grad_clip_norm": GRAD_CLIP_NORM,
+        "parameters": sum(p.numel() for p in model.parameters()),
         "epochs_run": len(history),
         "best_epoch": best_epoch,
         "best_val_auprc": best_auprc,

@@ -24,6 +24,11 @@ cannot be pooled by attention, because every position is padding. For those
 rows the pooled vector is replaced by a learned "empty window" vector, so
 the prediction comes from the static features alone and is always finite.
 
+Ablation options: num_layers sets the encoder depth, and
+use_time_embedding=False drops the time embedding, so the model knows which
+values fall in the 48-hour window but not when each was measured. With the
+default settings the parameter names match earlier checkpoints.
+
 Self-check (runs on random tensors, no data needed):
     python -m src.models.transformer
 """
@@ -87,13 +92,19 @@ class SepsisTransformer(nn.Module):
         ff_multiplier=2,
         dropout=0.2,
         time_scale_hours=48.0,
+        use_time_embedding=True,
     ):
         super().__init__()
         self.time_scale_hours = float(time_scale_hours)
+        self.use_time_embedding = bool(use_time_embedding)
 
         self.variable_embedding = nn.Embedding(num_variables, d_model)
         self.value_embedding = ContinuousValueEmbedding(d_model)
-        self.time_embedding = ContinuousValueEmbedding(d_model)
+        # Ablation: without the time embedding the model sees which values
+        # are in the 48-hour window but not when each was measured.
+        self.time_embedding = (
+            ContinuousValueEmbedding(d_model) if self.use_time_embedding else None
+        )
 
         layer = nn.TransformerEncoderLayer(
             d_model=d_model,
@@ -136,11 +147,9 @@ class SepsisTransformer(nn.Module):
         attend = mask.clone()
         attend[:, 0] |= ~has_data
 
-        tokens = (
-            self.variable_embedding(var)
-            + self.value_embedding(val)
-            + self.time_embedding(time / self.time_scale_hours)
-        )
+        tokens = self.variable_embedding(var) + self.value_embedding(val)
+        if self.time_embedding is not None:
+            tokens = tokens + self.time_embedding(time / self.time_scale_hours)
         encoded = self.encoder(tokens, src_key_padding_mask=~attend)
         pooled, _ = self.pool(encoded, attend)
         pooled = torch.where(
@@ -213,6 +222,24 @@ def main():
     max_diff = (reference - longer).abs().max().item()
     assert max_diff < 1e-5, max_diff
     print(f"batch padding length invariance: ok (max diff {max_diff:.2e})")
+
+    # Ablation variants build, stay finite, and behave as intended.
+    one_layer = SepsisTransformer.from_config(dict(config["model"], num_layers=1)).eval()
+    assert len(one_layer.encoder.layers) == 1
+    no_time = SepsisTransformer.from_config(
+        dict(config["model"], use_time_embedding=False)
+    ).eval()
+    with torch.no_grad():
+        for variant in (one_layer, no_time):
+            assert torch.isfinite(variant(*(batch[key] for key in keys))).all()
+        shifted = dict(batch, time=batch["time"] - 10.0 * batch["mask"])
+        time_diff = (no_time(*(batch[key] for key in keys))
+                     - no_time(*(shifted[key] for key in keys))).abs().max().item()
+        full_diff = (reference - model(*(shifted[key] for key in keys))).abs().max().item()
+    assert time_diff == 0.0, time_diff
+    assert full_diff > 1e-6, full_diff
+    print(f"ablation variants: ok (1 layer; without time embedding, changing times "
+          f"moves the output by {time_diff:.1e}, versus {full_diff:.1e} with it)")
     print("all checks passed")
 
 
