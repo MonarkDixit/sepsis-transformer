@@ -62,7 +62,7 @@ def write_predictions(model_name, split, grid, probabilities):
     print(f"{path.name}: rows={len(frame)}")
 
 
-def train_logistic(train, features):
+def train_logistic(train, features, seed):
     pipeline = Pipeline(
         [
             ("scaler", StandardScaler()),
@@ -71,7 +71,7 @@ def train_logistic(train, features):
                 LogisticRegression(
                     class_weight="balanced",
                     max_iter=2000,
-                    random_state=42,
+                    random_state=seed,
                 ),
             ),
         ]
@@ -85,7 +85,7 @@ def train_logistic(train, features):
     return pipeline, convergence
 
 
-def train_xgboost(train, validation, features, scale_pos_weight):
+def train_xgboost(train, validation, features, scale_pos_weight, seed):
     model = XGBClassifier(
         tree_method="hist",
         device="cpu",
@@ -97,7 +97,7 @@ def train_xgboost(train, validation, features, scale_pos_weight):
         scale_pos_weight=scale_pos_weight,
         eval_metric="aucpr",
         early_stopping_rounds=50,
-        random_state=42,
+        random_state=seed,
         n_jobs=-1,
     )
     model.fit(
@@ -127,6 +127,14 @@ def plot_importances(importances):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--train-frac", type=float, default=1.0)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=["logreg", "xgb", "logreg_iculos", "xgb_iculos"],
+        default=["logreg", "xgb", "logreg_iculos", "xgb_iculos"],
+    )
+    parser.add_argument("--name-suffix", default="")
     args = parser.parse_args()
     if not 0 < args.train_frac <= 1:
         raise ValueError("--train-frac must be in the interval (0, 1].")
@@ -173,37 +181,42 @@ def main():
         ("logreg_iculos", "logreg", iculos_features),
         ("xgb_iculos", "xgb", iculos_features),
     ]
+    model_specs = [
+        spec for spec in model_specs if spec[0] in args.models
+    ]
     summary_rows = []
     importances = {}
 
     for model_name, model_type, features in model_specs:
+        output_name = f"{model_name}{args.name_suffix}"
         training_started = time.monotonic()
         if model_type == "logreg":
-            model, convergence = train_logistic(train, features)
+            model, convergence = train_logistic(train, features, args.seed)
             training_seconds = time.monotonic() - training_started
             print(
-                f"{model_name}: training_seconds={training_seconds:.3f}, "
+                f"{output_name}: training_seconds={training_seconds:.3f}, "
                 f"ConvergenceWarning_count={len(convergence)}"
             )
             for warning in convergence:
-                print(f"{model_name} ConvergenceWarning: {warning.message}")
+                print(f"{output_name} ConvergenceWarning: {warning.message}")
         else:
             model = train_xgboost(
                 train,
                 grids["A_val"],
                 features,
                 scale_pos_weight,
+                args.seed,
             )
             training_seconds = time.monotonic() - training_started
             print(
-                f"{model_name}: training_seconds={training_seconds:.3f}, "
+                f"{output_name}: training_seconds={training_seconds:.3f}, "
                 f"best_iteration={model.best_iteration}"
             )
             importances[model_name] = model.get_booster().get_score(
                 importance_type="gain"
             )
 
-        joblib.dump(model, CHECKPOINTS / f"{model_name}.joblib")
+        joblib.dump(model, CHECKPOINTS / f"{output_name}.joblib")
 
         for split in SPLITS:
             feature_frame = grids[split][features]
@@ -212,18 +225,18 @@ def main():
             probabilities = model.predict_proba(feature_frame)[:, 1]
             if not np.isfinite(probabilities).all():
                 raise ValueError(
-                    f"{model_name} produced NaN or infinite probabilities on {split}."
+                    f"{output_name} produced NaN or infinite probabilities on {split}."
                 )
-            write_predictions(model_name, split, grids[split], probabilities)
-            metrics = evaluate(model_name, split)
+            write_predictions(output_name, split, grids[split], probabilities)
+            metrics = evaluate(output_name, split)
             print(
-                f"{model_name} {split}: AUROC={metrics['auroc']:.6f}, "
+                f"{output_name} {split}: AUROC={metrics['auroc']:.6f}, "
                 f"AUPRC={metrics['auprc']:.6f}, "
                 f"utility={metrics['normalized_utility']:.6f}"
             )
             summary_rows.append(
                 {
-                    "model": model_name,
+                    "model": output_name,
                     "split": split,
                     "auroc": metrics["auroc"],
                     "auprc": metrics["auprc"],
@@ -235,9 +248,21 @@ def main():
                 }
             )
 
-    plot_importances(importances)
+    if (
+        not args.name_suffix
+        and {"xgb", "xgb_iculos"}.issubset(args.models)
+    ):
+        plot_importances(importances)
+    else:
+        print(
+            "Skipped feature-importance plot: it requires both xgb and "
+            "xgb_iculos with no name suffix."
+        )
     summary = pd.DataFrame(summary_rows)
-    summary.to_csv(METRICS / "baselines_summary.csv", index=False)
+    summary.to_csv(
+        METRICS / f"baselines_summary{args.name_suffix}.csv",
+        index=False,
+    )
     print("Baselines summary:")
     print(summary.to_string(index=False))
     print(f"total_runtime_seconds={time.monotonic() - total_started:.3f}")
