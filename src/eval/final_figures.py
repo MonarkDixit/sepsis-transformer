@@ -20,6 +20,8 @@ from sklearn.metrics import (
     roc_curve,
 )
 
+from src.eval.report_figures import collect_hospital_statistics
+
 
 ROOT = Path(__file__).resolve().parents[2]
 RESULTS = ROOT / "results"
@@ -123,6 +125,40 @@ def collect_ablations():
     return families
 
 
+def plot_missingness():
+    missingness, _, _ = collect_hospital_statistics()
+    order = missingness["A"].sort_values(ascending=False).index
+    positions = np.arange(len(order))
+    width = 0.42
+    fig, axis = plt.subplots(figsize=(16, 7))
+    axis.bar(
+        positions - width / 2,
+        missingness["A"].loc[order],
+        width,
+        label="Hospital A",
+    )
+    axis.bar(
+        positions + width / 2,
+        missingness["B"].loc[order],
+        width,
+        label="Hospital B",
+    )
+    axis.set_xticks(
+        positions,
+        order,
+        rotation=70,
+        ha="right",
+        fontsize=14,
+    )
+    axis.tick_params(axis="y", labelsize=15)
+    axis.set_xlabel("Input variable", fontsize=16)
+    axis.set_ylabel("Missing patient-hours (%)", fontsize=16)
+    axis.legend(fontsize=15)
+    fig.tight_layout()
+    fig.savefig(FIGURES / "fig_final_missingness.png", dpi=200)
+    plt.close(fig)
+
+
 def plot_roc_pr():
     representatives = [
         ("logreg", "Logistic regression", {}),
@@ -192,8 +228,8 @@ def plot_roc_pr():
         axes[1, column].set_xlabel(f"Recall ({SPLIT_LABELS[split]})")
         axes[1, column].set_ylabel("Precision")
         axes[1, column].set_ylim(0, 0.3)
-        axes[0, column].legend(fontsize=8)
-        axes[1, column].legend(fontsize=8)
+        axes[0, column].legend(fontsize=12)
+        axes[1, column].legend(fontsize=12)
     fig.tight_layout()
     fig.savefig(FIGURES / "fig_final_roc_pr.png", dpi=200)
     plt.close(fig)
@@ -350,11 +386,11 @@ def write_tuning_table():
 def main():
     plt.rcParams.update(
         {
-            "font.size": 11,
-            "axes.labelsize": 12,
-            "xtick.labelsize": 9,
-            "ytick.labelsize": 9,
-            "legend.fontsize": 9,
+            "font.size": 16,
+            "axes.labelsize": 18,
+            "xtick.labelsize": 15,
+            "ytick.labelsize": 15,
+            "legend.fontsize": 15,
         }
     )
     FIGURES.mkdir(parents=True, exist_ok=True)
@@ -363,6 +399,7 @@ def main():
     families = collect_runs()
     ablations = collect_ablations()
 
+    plot_missingness()
     plot_roc_pr()
     plot_grouped_metrics(families, "fig_final_seed_metrics.png")
     plot_grouped_metrics(ablations, "fig_final_ablation.png")

@@ -256,7 +256,7 @@ def build_figure(
     vital_lines = {}
     vital_styles = {
         "HR": ("tab:blue", "o"),
-        "MAP": ("tab:orange", "s"),
+        "SBP": ("tab:orange", "s"),
         "Resp": ("tab:green", "^"),
     }
     for variable, (color, marker) in vital_styles.items():
@@ -276,7 +276,7 @@ def build_figure(
     vital_axis.grid(alpha=0.2)
     final_hour = max(int(hours[-1]), 1)
     vital_axis.set_xlim(0, final_hour)
-    measured = raw[["HR", "MAP", "Resp"]].to_numpy(dtype=float)
+    measured = raw[["HR", "SBP", "Resp"]].to_numpy(dtype=float)
     finite_values = measured[np.isfinite(measured)]
     if finite_values.size:
         low, high = float(finite_values.min()), float(finite_values.max())
