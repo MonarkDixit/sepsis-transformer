@@ -32,6 +32,7 @@ Usage (from the repo root):
   python -m src.models.train_transformer --model-name transformer_seed43 --seed 43
   python -m src.models.train_transformer --model-name transformer_L1_seed42 --num-layers 1
   python -m src.models.train_transformer --model-name transformer_notime_seed42 --no-time-embedding
+  python -m src.models.train_transformer --model-name transformer_grid_seed42 --input grid
 
 Command-line settings override configs/transformer.json and are recorded in
 results/metrics/<model>_run.json. The cosine schedule decays the learning rate
@@ -57,6 +58,7 @@ from torch.utils.data import DataLoader
 
 from src.eval.evaluate import evaluate
 from src.models.dataset import PROCESSED, TripletWindowDataset, collate_batch
+from src.models.grid_dataset import GridWindowDataset
 from src.models.transformer import CONFIG_PATH, SepsisTransformer, load_config
 
 
@@ -67,7 +69,8 @@ FIGURES = ROOT / "results" / "figures"
 CHECKPOINTS = ROOT / "checkpoints"
 
 EVAL_SPLITS = ["A_val", "A_test", "B_test"]
-INPUT_KEYS = ("var", "val", "time", "mask", "static")
+MODEL_INPUTS = ("var", "val", "features", "time", "mask", "static")
+DATASETS = {"triplet": TripletWindowDataset, "grid": GridWindowDataset}
 INFERENCE_BATCH_SIZE = 256
 GRAD_CLIP_NORM = 1.0
 
@@ -168,7 +171,17 @@ def length_bucketed_batches(indices, lengths, batch_size, rng, chunk_batches=50)
 # ---------------------------------------------------------------- model calls
 
 def forward(model, batch, device):
-    return model(*(batch[key].to(device) for key in INPUT_KEYS))
+    return model(**{key: batch[key].to(device) for key in MODEL_INPUTS if key in batch})
+
+
+def collate_for(dataset):
+    """Batch builder for either dataset (triplet windows or grid windows)."""
+    return getattr(dataset, "collate", collate_batch)
+
+
+def perturbable_values(dataset):
+    """Name of the per-token value array the causality check perturbs."""
+    return "values" if isinstance(dataset, GridWindowDataset) else "trip_val"
 
 
 def sigmoid(logits):
@@ -193,7 +206,7 @@ def predict_logits(model, dataset, device, num_workers=0):
     loader = DataLoader(
         dataset,
         batch_sampler=batches,
-        collate_fn=collate_batch,
+        collate_fn=collate_for(dataset),
         num_workers=num_workers,
     )
     logits = np.empty(len(dataset), dtype=np.float64)
@@ -245,7 +258,7 @@ def overfit_check(dataset, config, device, num_batches, steps):
         rng.choice(negatives, size=total - n_pos, replace=False),
     ])
     rng.shuffle(picks)
-    batches = [collate_batch([dataset[i] for i in chunk])
+    batches = [collate_for(dataset)([dataset[i] for i in chunk])
                for chunk in np.array_split(picks, num_batches)]
 
     model = SepsisTransformer.from_config(dict(config["model"], dropout=0.0)).to(device)
@@ -286,9 +299,10 @@ def causality_check(model, dataset, device, samples, seed=42):
     picks = rng.choice(candidates, size=min(samples, len(candidates)), replace=False)
 
     def predict_one(index):
-        return forward(model, collate_batch([dataset[index]]), device).item()
+        return forward(model, collate_for(dataset)([dataset[index]]), device).item()
 
-    original = dataset.trip_val
+    attribute = perturbable_values(dataset)
+    original = getattr(dataset, attribute)
     max_outside_change = 0.0
     inside_changed = 0
     try:
@@ -298,15 +312,15 @@ def causality_check(model, dataset, device, samples, seed=42):
             perturbed = original.copy()
             perturbed[hi:] += 5.0   # later hours of this patient, and later patients
             perturbed[:lo] += 5.0   # older hours of this patient, and earlier patients
-            dataset.trip_val = perturbed
+            setattr(dataset, attribute, perturbed)
             outside = predict_one(index)
             perturbed[lo:hi] += 5.0  # now change the window itself
             inside = predict_one(index)
-            dataset.trip_val = original
+            setattr(dataset, attribute, original)
             max_outside_change = max(max_outside_change, abs(outside - base))
             inside_changed += int(abs(inside - base) > 1e-6)
     finally:
-        dataset.trip_val = original
+        setattr(dataset, attribute, original)
 
     passed = max_outside_change < 1e-5
     result = {
@@ -380,6 +394,9 @@ def parse_args():
 
     ablation = parser.add_argument_group("ablations")
     ablation.add_argument("--num-layers", type=int, default=None)
+    ablation.add_argument("--input", choices=["triplet", "grid"], default=None,
+                          help="Token type: observation triplets (default) or one token per "
+                               "hour of the forward-filled grid.")
     ablation.add_argument("--no-time-embedding", action="store_true")
 
     checks = parser.add_argument_group("smoke tests and checks")
@@ -399,6 +416,7 @@ def build_config(args):
     config = load_config(args.config)
     model_config, training = config["model"], config["training"]
     training.setdefault("lr_schedule", "none")
+    model_config.setdefault("input_mode", "triplet")
     overrides = {
         ("training", "seed"): args.seed,
         ("training", "learning_rate"): args.learning_rate,
@@ -409,6 +427,7 @@ def build_config(args):
         ("model", "dropout"): args.dropout,
         ("model", "num_layers"): args.num_layers,
         ("model", "use_time_embedding"): False if args.no_time_embedding else None,
+        ("model", "input_mode"): args.input,
     }
     for (section, key), value in overrides.items():
         if value is not None:
@@ -444,7 +463,10 @@ def main():
         folder.mkdir(parents=True, exist_ok=True)
 
     train_patients, patient_count = choose_training_patients(args.train_frac)
-    train_set = TripletWindowDataset("A_train", patient_ids=train_patients)
+    dataset_class = DATASETS[config["model"]["input_mode"]]
+    train_set = dataset_class("A_train", patient_ids=train_patients)
+    if config["model"]["input_mode"] == "grid":
+        config["model"]["num_grid_features"] = train_set.num_features
     print(f"A_train: fraction={args.train_frac}, patients={patient_count}, samples={len(train_set)}, "
           f"positives={int(train_set.sample_y.sum())}")
 
@@ -452,7 +474,7 @@ def main():
         overfit_check(train_set, config, device, args.overfit_batches, args.overfit_steps)
         return
 
-    val_set = TripletWindowDataset("A_val")
+    val_set = dataset_class("A_val")
     positives, negatives = full_train_class_counts()
     negative_fraction = training["negative_fraction"]
     pos_weight = negatives * negative_fraction / positives
@@ -494,7 +516,7 @@ def main():
         loader = DataLoader(
             train_set,
             batch_sampler=batches,
-            collate_fn=collate_batch,
+            collate_fn=collate_for(train_set),
             num_workers=training["num_workers"],
         )
         train_loss, seen = train_one_epoch(
@@ -556,7 +578,7 @@ def main():
 
     summary_rows = []
     for split in eval_splits:
-        dataset = val_set if split == "A_val" else TripletWindowDataset(split)
+        dataset = val_set if split == "A_val" else dataset_class(split)
         probabilities = sigmoid(predict_logits(model, dataset, device, training["num_workers"]))
         release_cached_gpu_memory(device)
         write_predictions(args.model_name, split, dataset, probabilities)

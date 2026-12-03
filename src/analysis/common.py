@@ -38,6 +38,9 @@ DISPLAY_NAMES = {
     "xgb": "XGBoost",
     "lstm": "LSTM",
     "transformer": "Transformer",
+    "transformer_L1": "Transformer, 1 layer",
+    "transformer_notime": "Transformer, no time embedding",
+    "transformer_grid": "Transformer, grid input",
     "logreg_iculos": "Logistic regression + ICULOS (leak)",
     "xgb_iculos": "XGBoost + ICULOS (leak)",
 }
