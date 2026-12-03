@@ -6,6 +6,8 @@
   4. lead_time         lead time, detection and risk around onset
   5. time_in_record    AUROC and AUPRC by record-hour band
   6. threshold_transfer  A threshold vs rate-matched vs B oracle at hospital B
+  7. attention         pooling-attention summary (needs checkpoints/transformer_seed42.pt)
+  8. running_time      training time from the logs, prediction time on this CPU
 
 --models lists the single runs used by steps 3 to 6 (one run per model, for
 example transformer_seed42). Seed aggregation (step 2) always reads all seeds.
@@ -19,8 +21,11 @@ import argparse
 import sys
 import time
 
-from src.analysis import bootstrap, common, lead_time, seeds, threshold_transfer, time_in_record
-from src.analysis.common import MAIN_MODELS
+from src.analysis import (
+    attention, bootstrap, common, lead_time, running_time, seeds, threshold_transfer,
+    time_in_record,
+)
+from src.analysis.common import MAIN_MODELS, ROOT
 
 
 def run(name, module, argv):
@@ -46,6 +51,12 @@ def main():
     run("lead_time", lead_time, models)
     run("time_in_record", time_in_record, models)
     run("threshold_transfer", threshold_transfer, models)
+    if (ROOT / "checkpoints" / "transformer_seed42.pt").exists():
+        run("attention", attention, [])
+        run("attention (full windows)", attention, ["--min-hour", "48"])
+    else:
+        print("\nskipping attention: checkpoints/transformer_seed42.pt not found")
+    run("running_time", running_time, [])
     print("\nAll analyses finished. Tables: results/analysis/, figures: results/figures/analysis_*.png")
 
 
