@@ -70,6 +70,8 @@ CHECKPOINTS = ROOT / "checkpoints"
 
 EVAL_SPLITS = ["A_val", "A_test", "B_test"]
 MODEL_INPUTS = ("var", "val", "features", "time", "mask", "static")
+# Positional input order of the triplet model, kept for callers such as src/demo.
+INPUT_KEYS = ("var", "val", "time", "mask", "static")
 DATASETS = {"triplet": TripletWindowDataset, "grid": GridWindowDataset}
 INFERENCE_BATCH_SIZE = 256
 GRAD_CLIP_NORM = 1.0
