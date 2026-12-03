@@ -26,8 +26,11 @@ the prediction comes from the static features alone and is always finite.
 
 Ablation options: num_layers sets the encoder depth, and
 use_time_embedding=False drops the time embedding, so the model knows which
-values fall in the 48-hour window but not when each was measured. With the
-default settings the parameter names match earlier checkpoints.
+values fall in the 48-hour window but not when each was measured.
+input_mode="grid" replaces the triplet tokens with one token per hour: that
+hour's grid row (src/models/grid_dataset.py) through a linear projection,
+plus the same time embedding; everything after the tokens is unchanged. With
+the default settings the parameter names match earlier checkpoints.
 
 Self-check (runs on random tensors, no data needed):
     python -m src.models.transformer
@@ -93,13 +96,24 @@ class SepsisTransformer(nn.Module):
         dropout=0.2,
         time_scale_hours=48.0,
         use_time_embedding=True,
+        input_mode="triplet",
+        num_grid_features=None,
     ):
         super().__init__()
+        if input_mode not in ("triplet", "grid"):
+            raise ValueError(f"input_mode must be 'triplet' or 'grid', not {input_mode!r}")
         self.time_scale_hours = float(time_scale_hours)
         self.use_time_embedding = bool(use_time_embedding)
+        self.input_mode = input_mode
 
-        self.variable_embedding = nn.Embedding(num_variables, d_model)
-        self.value_embedding = ContinuousValueEmbedding(d_model)
+        if input_mode == "triplet":
+            self.variable_embedding = nn.Embedding(num_variables, d_model)
+            self.value_embedding = ContinuousValueEmbedding(d_model)
+        else:
+            # Ablation: one token per hour, the hour's grid row projected to d.
+            if not num_grid_features:
+                raise ValueError("input_mode='grid' needs num_grid_features.")
+            self.row_projection = nn.Linear(num_grid_features, d_model)
         # Ablation: without the time embedding the model sees which values
         # are in the 48-hour window but not when each was measured.
         self.time_embedding = (
@@ -131,15 +145,16 @@ class SepsisTransformer(nn.Module):
     def from_config(cls, model_config):
         return cls(**model_config)
 
-    def forward(self, var, val, time, mask, static):
+    def forward(self, var=None, val=None, time=None, mask=None, static=None, features=None):
         """Return one logit per row.
 
         Args:
-            var    (B, L) long   variable index
-            val    (B, L) float  normalized value
-            time   (B, L) float  hours relative to the prediction hour (<= 0)
-            mask   (B, L) bool   True for real triplets
-            static (B, 6) float
+            var      (B, L) long   variable index (triplet input)
+            val      (B, L) float  normalized value (triplet input)
+            time     (B, L) float  hours relative to the prediction hour (<= 0)
+            mask     (B, L) bool   True for real tokens
+            static   (B, 6) float
+            features (B, L, F) float  hourly grid rows (grid input)
         """
         has_data = mask.any(dim=1)
         # Give empty rows one visible (dummy) position so attention stays
@@ -147,7 +162,10 @@ class SepsisTransformer(nn.Module):
         attend = mask.clone()
         attend[:, 0] |= ~has_data
 
-        tokens = self.variable_embedding(var) + self.value_embedding(val)
+        if self.input_mode == "triplet":
+            tokens = self.variable_embedding(var) + self.value_embedding(val)
+        else:
+            tokens = self.row_projection(features)
         if self.time_embedding is not None:
             tokens = tokens + self.time_embedding(time / self.time_scale_hours)
         encoded = self.encoder(tokens, src_key_padding_mask=~attend)
@@ -237,9 +255,27 @@ def main():
                      - no_time(*(shifted[key] for key in keys))).abs().max().item()
         full_diff = (reference - model(*(shifted[key] for key in keys))).abs().max().item()
     assert time_diff == 0.0, time_diff
+
+    grid_model = SepsisTransformer.from_config(
+        dict(config["model"], input_mode="grid", num_grid_features=99)
+    ).eval()
+    grid_mask = torch.arange(48).unsqueeze(0) < torch.tensor([48, 20, 1]).unsqueeze(1)
+    grid_inputs = {
+        "features": torch.randn(3, 48, 99) * grid_mask.unsqueeze(-1),
+        "time": (torch.arange(48).float() - 47).expand(3, 48) * grid_mask,
+        "mask": grid_mask,
+        "static": torch.randn(3, NUM_STATIC),
+    }
+    with torch.no_grad():
+        grid_out = grid_model(**grid_inputs)
+        noisy = dict(grid_inputs, features=torch.where(
+            grid_mask.unsqueeze(-1), grid_inputs["features"], torch.randn(3, 48, 99) * 10))
+        grid_diff = (grid_out - grid_model(**noisy)).abs().max().item()
+    assert torch.isfinite(grid_out).all() and grid_diff < 1e-5, grid_diff
     assert full_diff > 1e-6, full_diff
     print(f"ablation variants: ok (1 layer; without time embedding, changing times "
-          f"moves the output by {time_diff:.1e}, versus {full_diff:.1e} with it)")
+          f"moves the output by {time_diff:.1e}, versus {full_diff:.1e} with it; "
+          f"grid input finite and padding-invariant, max diff {grid_diff:.1e})")
     print("all checks passed")
 
 
