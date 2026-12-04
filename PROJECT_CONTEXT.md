@@ -21,15 +21,15 @@ Handoff for the transformer: Keegan develops and smoke-tests on a subset on his 
 
 **Update 2026-10-30 (agreed by both):** Keegan writes all transformer model code and owns it. Monark does not write transformer code. Workflow for the interim report (due 2026-10-30 23:59):
 1. Keegan pushes his code to branch `keegan/transformer` on GitHub and messages Monark.
-2. Monark's assistant reviews the branch (interfaces in sections 6.5 and 6.6, decision 8, no leakage, runs from the repo root, device selection).
-3. Monark pulls the branch into Cursor and runs the full training on his GPU. He does not change Keegan's model code; any needed fix goes back to Keegan, or is agreed with him and recorded.
+2. Monark reviews the branch (interfaces in sections 6.5 and 6.6, decision 8, no leakage, runs from the repo root, device selection).
+3. Monark pulls the branch and runs the full training on his GPU. He does not change Keegan's model code; any needed fix goes back to Keegan, or is agreed with him and recorded.
 4. Whatever result that run produces goes into the interim report, labeled preliminary. In the report, the transformer design and code are credited to Keegan; Monark is credited only with running the training on his GPU.
 
 Note: these roles differ from the proposal (proposal: Monark owned the transformer, Keegan owned data and baselines). Reason: schedule (Keegan unavailable on 2026-10-29) and hardware (only Monark has a CUDA GPU). Record this in the interim report under "Challenges and changes".
 
 ## 3. Environment
 
-- Everything runs locally in Cursor. No Colab.
+- Everything runs locally; code editor: Cursor. No Colab.
 - Monark: Windows 10, PowerShell, Python 3.10, NVIDIA GeForce RTX 4060 Laptop GPU (8 GB), driver 610.78, CUDA driver version 13.3 (supports PyTorch CUDA 12.x builds). Call `.venv\Scripts\python.exe` directly.
 - Keegan: Mac, `.venv/bin/python`. No CUDA.
 - Code must be cross-platform: use `pathlib` for paths, no hard-coded drive letters or slashes.
@@ -142,18 +142,7 @@ results/        figures, metrics, predictions (gitignored)
 docs/           proposal/, interim_report/ (report figures go in interim_report/figures/), final_report/
 ```
 
-## 8. Working rules for the AI assistant
-
-- Do only what the current prompt asks. Do not create extra files or features.
-- Never silently change versions, defaults, or design decisions. List every deviation explicitly.
-- When unsure about a library's behavior, read its installed source code and quote the relevant lines with file paths instead of guessing.
-- Do not install or change packages unless the prompt says so.
-- `src` is a package. Import with absolute paths from the repo root (`from src.data.load import load_set`) and run every script as a module from the repo root (`python -m src.data.preprocess`, `python -m notebooks._check`). Every script keeps its work inside `main()` behind `if __name__ == "__main__":` so importing it has no side effects.
-- Never commit. Never run `git add .`.
-- If something fails, stop and report the full error. Do not try workarounds unless asked.
-- At the end of every task, list every file created or modified.
-
-## 9. Credits
+## 8. Credits
 
 - PhysioNet 2019 Challenge data: Reyna et al., Crit Care Med 2020; Goldberger et al., Circulation 2000.
 - Official scoring code: github.com/physionetchallenges/evaluation-2019
