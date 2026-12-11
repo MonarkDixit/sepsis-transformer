@@ -6,16 +6,16 @@ Read this before doing anything in this repo. It is the single source of truth f
 
 **Early Sepsis Prediction from ICU Time Series with a Transformer** (DATA/MSML 612, University of Maryland, Fall 2026).
 
-Predict, at every ICU hour, whether a patient will meet Sepsis-3 onset within the next 6 hours, using only data available up to that hour. Compare a transformer adapted from STraTS against logistic regression and XGBoost (LSTM later). Test generalization on a second hospital system.
+Predict, at every ICU hour, whether a patient will meet Sepsis-3 onset within the next 6 hours, using only data available up to that hour. Compare a transformer adapted from STraTS against logistic regression, XGBoost and an LSTM. Test generalization on a second hospital system.
 
-Deliverables: proposal (done), interim report (due 2026-10-30), presentation and final report (dates TBD).
+Deliverables: proposal (done), interim report (2026-10-30, done), presentation (2026-12-04, done), final report (due 2026-12-11).
 
 ## 2. Team and roles
 
 | Member | Role | Branch | Machine |
 |---|---|---|---|
-| Monark Dixit | Data download, EDA, patient-level splits, preprocessing (grid and triplet formats), evaluation harness, logistic regression and XGBoost baselines. Runs all full GPU training runs, including the transformer | `main` (setup and data work, 2026-10-29) | Windows 10 laptop with NVIDIA GPU |
-| Keegan Sanctis | Writes the transformer code (STraTS adaptation, causal hourly prediction) and smoke-tests it on a small subset; drafts report text | `keegan/transformer` (from 2026-10-30) | Mac (CPU or Apple MPS only, no CUDA) |
+| Monark Dixit | Data download, EDA, patient-level splits, preprocessing (grid and triplet formats), evaluator, logistic regression and XGBoost baselines and the ICULOS leak analysis, LSTM baseline, transformer tuning and all full GPU runs, final figures and tables, live demo | `main` | Windows 10 laptop with NVIDIA GPU |
+| Keegan Sanctis | Transformer code (triplet dataset, model, training script, seed/tuning/ablation flags), grid-input ablation, analysis suite in `src/analysis/` (seed aggregation, bootstrap, lead time, time in record, threshold transfer, attention, running time); smoke tests on a subset | `keegan/*` branches, merged by pull request | Mac (CPU or Apple MPS only, no CUDA) |
 
 Handoff for the transformer: Keegan develops and smoke-tests on a subset on his Mac, pushes to `keegan/transformer`, and Monark pulls the branch and runs full training on his GPU. Therefore the transformer code must pick its device automatically (CUDA, then MPS, then CPU) and must not hard-code any device or OS-specific path.
 
@@ -25,7 +25,7 @@ Handoff for the transformer: Keegan develops and smoke-tests on a subset on his 
 3. Monark pulls the branch and runs the full training on his GPU. He does not change Keegan's model code; any needed fix goes back to Keegan, or is agreed with him and recorded.
 4. Whatever result that run produces goes into the interim report, labeled preliminary. In the report, the transformer design and code are credited to Keegan; Monark is credited only with running the training on his GPU.
 
-Note: these roles differ from the proposal (proposal: Monark owned the transformer, Keegan owned data and baselines). Reason: schedule (Keegan unavailable on 2026-10-29) and hardware (only Monark has a CUDA GPU). Record this in the interim report under "Challenges and changes".
+Note: these roles differ from the proposal (proposal: Monark owned the transformer, Keegan owned data and baselines). Reason: schedule (Keegan unavailable on 2026-10-29) and hardware (only Monark has a CUDA GPU). Recorded in the interim report under "Challenges and changes".
 
 ## 3. Environment
 
@@ -33,7 +33,7 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
 - Monark: Windows 10, PowerShell, Python 3.10, NVIDIA GeForce RTX 4060 Laptop GPU (8 GB), driver 610.78, CUDA driver version 13.3 (supports PyTorch CUDA 12.x builds). Call `.venv\Scripts\python.exe` directly.
 - Keegan: Mac, `.venv/bin/python`. No CUDA.
 - Code must be cross-platform: use `pathlib` for paths, no hard-coded drive letters or slashes.
-- Packages: pandas, numpy, scikit-learn, xgboost, matplotlib, pyarrow, jupyter, torch. Monark: torch 2.14.1+cu132 (CUDA 13.2 build, works with driver CUDA 13.3), installed from the PyTorch cu132 index; torchvision 0.29.2 came with it and is unused. Keegan: default torch build on Mac.
+- Packages: pandas, numpy, scipy, scikit-learn, xgboost, matplotlib, pyarrow, torch. Monark: torch 2.14.1+cu132 (CUDA 13.2 build, works with driver CUDA 13.3), installed from the PyTorch cu132 index; torchvision 0.29.2 came with it and is unused. Keegan: default torch build on Mac.
 - `requirements.txt` lists top-level packages only. Do not use `pip freeze` for it (it adds Windows-only packages).
 - Installed versions (Monark, 2026-10-29): pandas 2.3.3, numpy 2.2.6, scikit-learn 1.7.2, xgboost 3.2.0, matplotlib 3.10.9, pyarrow 25.0.1.
 - `.gitignore` patterns for top-level folders are anchored with a leading slash (`/data/`, `/results/`). Reason: an unanchored `data/` also ignores `src/data/`, which silently dropped our data code from git.
@@ -52,7 +52,7 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
 1. **Patient-level splits.** Split by patient, never by row, so no patient's hours leak between splits.
 2. **Hospital A:** 70% train / 15% validation / 15% test, stratified by whether the patient ever has `SepsisLabel = 1`, random seed 42. **Hospital B:** entire set is an external test set. Reason: matches the challenge's cross-site generalization question.
 3. **No tuning on test data.** Hyperparameters, early stopping and decision thresholds use hospital A validation only. Hospital A test and hospital B are touched only for final evaluation.
-4. **Normalization statistics** (mean and std per variable) are computed on hospital A train only and saved to `data/processed/norm_stats.json`, then applied to every split.
+4. **Normalization statistics** (mean and std per variable) are computed on hospital A train only and saved to `data/processed/preprocess_stats.json` (section 6.3), then applied to every split.
 5. **Outlier clipping.** Each dynamic variable is clipped to its 0.1th and 99.9th percentile of observed values in hospital A train. Reason: data-driven, reproducible, no hand-made range table. Clip bounds are saved with the normalization stats.
 6. **Causality.** A prediction for hour t may use only rows up to and including hour t. Forward fill only, never backward fill, never across patients.
 7. **Decision threshold** for binary metrics and the utility score is chosen to maximize utility on hospital A validation, then fixed.
@@ -63,8 +63,8 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
    - Baselines are also trained once WITH `ICULOS` (feature set `with_iculos`) only to measure how much the leak inflates scores. These runs are reported as a leak analysis, never as the main result.
    - Records are NOT truncated at 60 hours, because that would delete most positive hours of long-stay septic patients.
 9. **Patients positive at hour 0** (203 in A, 223 in B) are kept, as in the Challenge. No early warning is possible for them; mention this in the report.
-11. **EtCO2 dropped (decided 2026-10-29).** EtCO2 has zero observed values in hospital A (so no clip bounds, mean or std can be computed from A_train) but about 8% observed hours in hospital B. A model trained on A could never learn to use it, and at B test time it would only inject an untrained input. It is removed from all formats, leaving 33 dynamic variables. This is a cross-site difference worth reporting.
-12. **Time axis.** `ICULOS` always increases by exactly 1 per row, with a constant per-patient offset (records may start a few hours after ICU admission). The row index `hour` is the prediction time.
+10. **EtCO2 dropped (decided 2026-10-29).** EtCO2 has zero observed values in hospital A (so no clip bounds, mean or std can be computed from A_train) but about 8% observed hours in hospital B. A model trained on A could never learn to use it, and at B test time it would only inject an untrained input. It is removed from all formats, leaving 33 dynamic variables. This is a cross-site difference worth reporting.
+11. **Time axis.** `ICULOS` always increases by exactly 1 per row, with a constant per-patient offset (records may start a few hours after ICU admission). The row index `hour` is the prediction time.
 
 ## 6. Shared interfaces (do not change without updating this file)
 
@@ -74,7 +74,7 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
 ### 6.2 Variable groups
 - Dynamic (33): vitals HR, O2Sat, Temp, SBP, MAP, DBP, Resp; labs BaseExcess, HCO3, FiO2, pH, PaCO2, SaO2, AST, BUN, Alkalinephos, Calcium, Chloride, Creatinine, Bilirubin_direct, Glucose, Lactate, Magnesium, Phosphate, Potassium, Bilirubin_total, TroponinI, Hct, Hgb, PTT, WBC, Fibrinogen, Platelets.
 - Static (5): Age, Gender, Unit1, Unit2, HospAdmTime.
-- Excluded from inputs: ICULOS (leak, see decision 8), kept only in the grid for the `with_iculos` leak analysis. EtCO2 (never observed in hospital A, see decision 11), dropped entirely.
+- Excluded from inputs: ICULOS (leak, see decision 8), kept only in the grid for the `with_iculos` leak analysis. EtCO2 (never observed in hospital A, see decision 10), dropped entirely.
 - `data/processed/variables.json` maps each dynamic variable to an integer index 0 to 32 (order above).
 
 ### 6.3 Preprocessing stats
@@ -103,43 +103,59 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
 ### 6.7 Evaluator
 `src/eval/evaluate.py` reads a predictions file and reports AUROC, AUPRC (primary), precision, recall, F1 at the fixed threshold, and normalized utility computed with `third_party/evaluate_sepsis_score.py`. Writes `results/metrics/<model>_<split>.json` and ROC and precision-recall plots.
 
-### 6.8 Transformer (suggested design, owner: Keegan)
-A suggested starting point following the STraTS design (Tipirneni and Reddy 2022). Keegan owns the transformer and may deviate; every deviation is written down with its reason. The hard rules are the interfaces (sections 6.5 and 6.6) and decision 8 (48-hour window, relative time, no absolute hour). If code is copied from the STraTS repository, it goes in `third_party/strats/` with its license; otherwise the paper is cited.
+### 6.8 Transformer (as built, owner: Keegan)
+Files: `src/models/dataset.py` (triplet windows), `src/models/grid_dataset.py` (hourly-grid windows, for the ablation), `src/models/transformer.py` (model), `src/models/train_transformer.py` (training, checks, predictions). An independent PyTorch implementation of the STraTS design (Tipirneni and Reddy 2022); no STraTS code is copied, so nothing is in `third_party/strats/`. Every model is trained from scratch on A_train; there is no self-supervised pretraining.
 
-**Sample.** One sample = (patient p, hour t), for every row of `labels_<split>.parquet`. Input = all triplets of p with `hour` in [t-47, t] (a 48-hour window), the 512 most recent if more. Relative time = (hour - t) / 48, so values are in [-47/48, 0]. Absolute hour is never an input. A special token is always prepended: `var_idx` = 33 (reserved, not a real variable), value 0, relative time 0, so a window is never empty. Target = `y` at (p, t). Static input = the 6 columns of `static_<split>.parquet`.
+**Sample.** One sample = (patient p, hour t), for every row of `labels_<split>.parquet`. Input = all triplets of p with `hour` in (t-48, t], the 512 most recent if more. Relative time = hour - t, in [-47, 0], divided by 48 before its embedding. Absolute hour is never an input. A window may be empty (for example hour 0 before any measurement); the model then uses a learned "empty window" vector, so the prediction comes from the static features and is always finite. Batches are grouped by window length and padded to a multiple of 64.
 
-**Model.**
-- Triplet embedding = variable embedding (Embedding(34, d)) + value embedding + time embedding. Value and time embeddings are separate continuous value embeddings (CVE): Linear(1, 8) -> tanh -> Linear(8, d, bias=False).
-- Encoder: nn.TransformerEncoder, 2 layers, d = 64, 4 heads, feed-forward 128, dropout 0.2, batch_first, key padding mask.
-- Pooling: attention pooling over tokens: score = Linear(d, 1)(tanh(Linear(d, d)(h))), masked softmax over non-padding tokens, weighted sum.
-- Static: Linear(6, d) -> ReLU.
-- Head: concat(pooled, static) -> Linear(2d, d) -> ReLU -> Dropout(0.2) -> Linear(d, 1) logit.
+**Model** (87,905 parameters with the frozen config).
+- Token = variable embedding (Embedding(33, d)) + CVE(value) + CVE(time), where CVE = Linear(1, 8) -> tanh -> Linear(8, d, bias=False).
+- Encoder: nn.TransformerEncoder, 2 layers, d = 64, 4 heads, feed-forward 128, key padding mask.
+- Fusion attention: score = Linear(2d, 1)(tanh(Linear(d, 2d)(h))), masked softmax, weighted sum.
+- Static: Linear(6, 2d) -> tanh -> Linear(2d, d) -> tanh.
+- Head: concat(pooled, static) -> Linear(2d, 1) logit.
 
-**Training.**
-- Each epoch: all positive A_train hours plus a fresh random 20% of negative A_train hours (seeded per epoch). Loss: BCEWithLogitsLoss with pos_weight = sampled negatives / positives for that epoch.
-- AdamW, lr 5e-4, weight decay 1e-4, batch 256, gradient clipping at norm 1.0, fp32.
-- Max 15 epochs, early stopping on full A_val AUPRC with patience 3; keep the best checkpoint.
-- Seed 42 (torch, numpy, random). Device: cuda, then mps, then cpu.
-- Log per epoch: train loss, A_val loss (unweighted BCE), A_val AUROC and AUPRC, epoch time.
+**Training** (frozen config `configs/transformer.json`, chosen on A_val AUPRC; see `docs/final_report/tables/tuning.md`).
+- Every epoch uses all A_train hours. BCEWithLogitsLoss with pos_weight = negatives / positives in the full A_train (about 45.1).
+- AdamW, lr 2.5e-4, weight decay 0.05, cosine decay to 0 over 10 epochs, dropout 0.3, batch 256, gradient clipping at norm 1.0.
+- Early stopping on A_val AUPRC with patience 3; the best checkpoint is kept. Seed from `--seed`. Device: cuda, then mps, then cpu. Cached CUDA memory is released between training and validation.
+- Before writing predictions, a causality check perturbs every input outside each window (later hours, earlier hours, other patients) and requires the prediction to stay unchanged.
 
-**Outputs.** `results/predictions/transformer_<split>.csv` for A_val, A_test, B_test (every labels row), then the standard evaluator, A_val first. History in `results/metrics/transformer_history.json`, loss curve in `results/figures/transformer_loss.png`, checkpoint in `checkpoints/transformer_v0.pt`.
+**Options.** `--input grid` (one token per hour of the grid, 99 features, for the ablation), `--num-layers`, `--no-time-embedding`, `--eval-splits A_val` (tuning runs), `--train-frac` and `--max-train-batches` (smoke tests), `--overfit-batches` (overfit check), and overrides for the tuning settings.
 
-**Known limitation.** The number of observations in a window grows during the first 48 hours of a record, so the model can roughly tell "early in the record" from "later". It cannot tell 50 hours from 300, so the 60-hour leak is blocked, but this weaker timing signal remains (the baselines have the same property through the 24-hour cap on hours_since). Mention it in the report.
+**Outputs.** `results/predictions/<name>_<split>.csv` for A_val, A_test and B_test, evaluated with `src.eval.evaluate` (A_val first); `results/metrics/<name>_history.json`, `_run.json` and `_summary.csv`; `results/figures/<name>_loss.png`; `checkpoints/<name>.pt`.
+
+**Known limitation.** The number of observations in a window grows during the first 48 hours of a record, so the model can roughly tell "early in the record" from "later". It cannot tell 50 hours from 300, so the 60-hour leak is blocked, but this weaker timing signal remains (the baselines have the same property through the 24-hour cap on hours_since). `src/analysis/time_in_record.py` measures it.
+
+### 6.9 LSTM baseline
+`src/baselines/train_lstm.py`: 2-layer LSTM (hidden 64, dropout 0.2) over the grid rows of the last 48 hours, with the 105 grid features (all grid columns except `patient_id`, `hour`, `y`, `ICULOS`, so static features included). Same loss weighting, early stopping and causality check as the transformer. AdamW, lr 1e-3, weight decay 0.01; not tuned.
+
+### 6.10 Run names
+- Main comparison, seeds 42 to 46: `xgb_seed<N>`, `lstm_seed<N>`, `transformer_seed<N>`. Logistic regression is deterministic and runs once as `logreg`.
+- Ablations, seeds 42 to 44: `transformer_L1_seed<N>` (1 layer), `transformer_notime_seed<N>` (no time embedding), `transformer_grid_seed<N>` (grid input).
+- Leak analysis, one run each: `logreg_iculos`, `xgb_iculos`.
+- Tuning, A_val only: `tune_cos`, `tune_drop`, `tune_wd`, `tune_lr`, `tune_both`.
+
+### 6.11 Analyses and demo
+- `src/analysis/` reads the prediction and metric files and never retrains: seed means and 95% CIs, patient-level bootstrap with paired differences, lead time and risk around onset, results by time in record, threshold transfer to hospital B, attention, running time. `python -m src.analysis.run_all` runs them all; tables go to `results/analysis/`, figures to `results/figures/analysis_*.png`.
+- `src/demo/replay_patient.py` replays one hospital B patient hour by hour with `transformer_seed42` and checks that its predictions match the evaluated ones.
 
 ## 7. Repo layout
 
 ```
-scripts/        download_data.py
+scripts/        download_data.py; run_tuning.ps1, run_final.ps1 (Windows) and run_final.sh (Mac/Linux) run queues
 data/           raw/, processed/  (gitignored)
-src/data/       loading, splits, preprocessing
-src/eval/       evaluator
-src/baselines/  logistic regression, XGBoost, later LSTM
-src/models/     transformer
-third_party/    official scoring script, STraTS code (each with source and license)
-configs/        model and training settings
-notebooks/      exploration; scratch scripts as notebooks/_*.py (gitignored)
-results/        figures, metrics, predictions (gitignored)
-docs/           proposal/, interim_report/ (report figures go in interim_report/figures/), final_report/
+src/data/       loading, EDA, splits, preprocessing, preprocessing checks
+src/eval/       evaluator, interim report figures (report_figures.py), final figures and tables (final_figures.py)
+src/baselines/  logistic regression, XGBoost, LSTM
+src/models/     transformer (triplet and grid inputs)
+src/analysis/   analyses of the saved predictions
+src/demo/       live demo
+third_party/    official scoring script, with source and license
+configs/        splits.json, transformer.json (frozen config)
+results/        figures, metrics, predictions, logs (gitignored)
+checkpoints/    trained models (gitignored)
+docs/           proposal/, interim_report/, final_report/ (figures and tables for each report)
 ```
 
 ## 8. Credits
