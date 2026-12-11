@@ -9,7 +9,7 @@ on hospital B, which no model sees during training.
 **Course:** DATA/MSML 612, University of Maryland, Fall 2026 (Group 6)
 
 Design decisions, data formats and run names are documented in `PROJECT_CONTEXT.md`. The
-proposal and interim report are in `docs/`, with the figures and tables of each report.
+figures and tables of the interim and final reports are in `docs/`.
 
 ## Team and contributions
 
