@@ -33,7 +33,7 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
 - Monark: Windows 10, PowerShell, Python 3.10, NVIDIA GeForce RTX 4060 Laptop GPU (8 GB), driver 610.78, CUDA driver version 13.3 (supports PyTorch CUDA 12.x builds). Call `.venv\Scripts\python.exe` directly.
 - Keegan: Mac, `.venv/bin/python`. No CUDA.
 - Code must be cross-platform: use `pathlib` for paths, no hard-coded drive letters or slashes.
-- Packages: pandas, numpy, scipy, scikit-learn, xgboost, matplotlib, pyarrow, torch. Monark: torch 2.14.1+cu132 (CUDA 13.2 build, works with driver CUDA 13.3), installed from the PyTorch cu132 index; torchvision 0.29.2 came with it and is unused. Keegan: default torch build on Mac.
+- Packages: pandas, numpy, scipy, scikit-learn (1.7.2), xgboost (3.2.0), matplotlib, pyarrow, torch. scikit-learn and XGBoost are pinned to the versions that saved the baseline checkpoints. Monark: torch 2.14.1+cu132 (CUDA 13.2 build, works with driver CUDA 13.3), installed from the PyTorch cu132 index; torchvision 0.29.2 came with it and is unused. Keegan: default torch build on Mac.
 - `requirements.txt` lists top-level packages only. Do not use `pip freeze` for it (it adds Windows-only packages).
 - Installed versions (Monark, 2026-10-29): pandas 2.3.3, numpy 2.2.6, scikit-learn 1.7.2, xgboost 3.2.0, matplotlib 3.10.9, pyarrow 25.0.1.
 - `.gitignore` patterns for top-level folders are anchored with a leading slash (`/data/`, `/results/`). Reason: an unanchored `data/` also ignores `src/data/`, which silently dropped our data code from git.
@@ -139,6 +139,7 @@ Files: `src/models/dataset.py` (triplet windows), `src/models/grid_dataset.py` (
 ### 6.11 Analyses and demo
 - `src/analysis/` reads the prediction and metric files and never retrains: seed means and 95% CIs, patient-level bootstrap with paired differences, lead time and risk around onset, results by time in record, threshold transfer to hospital B, attention, running time. `python -m src.analysis.run_all` runs them all; tables go to `results/analysis/`, figures to `results/figures/analysis_*.png`.
 - `src/demo/replay_patient.py` replays one hospital B patient hour by hour with `transformer_seed42` and checks that its predictions match the evaluated ones.
+- `src/reproduce.py` reruns inference for all 25 final runs from `checkpoints/`, evaluates them and compares them with `docs/final_report/tables/` (including `per_run_metrics.csv`, the reported metrics of each run). `reproduce.sh` / `reproduce.ps1` wrap it with environment setup, download and preprocessing.
 
 ## 7. Repo layout
 
@@ -151,11 +152,13 @@ src/baselines/  logistic regression, XGBoost, LSTM
 src/models/     transformer (triplet and grid inputs)
 src/analysis/   analyses of the saved predictions
 src/demo/       live demo
+src/reproduce.py  inference from the committed checkpoints and comparison with the reported tables
+reproduce.sh, reproduce.ps1  one command: environment, data, preprocessing, src/reproduce.py
 third_party/    official scoring script, with source and license
 configs/        splits.json, transformer.json (frozen config)
 results/        figures, metrics, predictions, logs (gitignored)
-checkpoints/    trained models (gitignored)
-docs/           proposal/, interim_report/, final_report/ (figures and tables for each report)
+checkpoints/    trained models; only the 25 final runs are committed (see .gitignore)
+docs/           interim_report/, final_report/ (figures and tables for each report)
 ```
 
 ## 8. Credits
