@@ -17,15 +17,9 @@ Deliverables: proposal (done), interim report (2026-10-30, done), presentation (
 | Monark Dixit | Data download, EDA, patient-level splits, preprocessing (grid and triplet formats), evaluator, logistic regression and XGBoost baselines and the ICULOS leak analysis, LSTM baseline, transformer tuning and all full GPU runs, final figures and tables, live demo | `main` | Windows 10 laptop with NVIDIA GPU |
 | Keegan Sanctis | Transformer code (triplet dataset, model, training script, seed/tuning/ablation flags), grid-input ablation, analysis suite in `src/analysis/` (seed aggregation, bootstrap, lead time, time in record, threshold transfer, attention, running time); smoke tests on a subset | `keegan/*` branches, merged by pull request | Mac (CPU or Apple MPS only, no CUDA) |
 
-Handoff for the transformer: Keegan develops and smoke-tests on a subset on his Mac, pushes to `keegan/transformer`, and Monark pulls the branch and runs full training on his GPU. Therefore the transformer code must pick its device automatically (CUDA, then MPS, then CPU) and must not hard-code any device or OS-specific path.
+Workflow: Keegan developed and smoke-tested the transformer on a subset on his Mac and merged it by pull request; Monark ran all full training on his GPU without changing the model code (fixes went back to Keegan). The transformer code therefore picks its device automatically (CUDA, then MPS, then CPU) and has no device- or OS-specific paths.
 
-**Update 2026-10-30 (agreed by both):** Keegan writes all transformer model code and owns it. Monark does not write transformer code. Workflow for the interim report (due 2026-10-30 23:59):
-1. Keegan pushes his code to branch `keegan/transformer` on GitHub and messages Monark.
-2. Monark reviews the branch (interfaces in sections 6.5 and 6.6, decision 8, no leakage, runs from the repo root, device selection).
-3. Monark pulls the branch and runs the full training on his GPU. He does not change Keegan's model code; any needed fix goes back to Keegan, or is agreed with him and recorded.
-4. Whatever result that run produces goes into the interim report, labeled preliminary. In the report, the transformer design and code are credited to Keegan; Monark is credited only with running the training on his GPU.
-
-Note: these roles differ from the proposal (proposal: Monark owned the transformer, Keegan owned data and baselines). Reason: schedule (Keegan unavailable on 2026-10-29) and hardware (only Monark has a CUDA GPU). Recorded in the interim report under "Challenges and changes".
+These roles differ from the proposal (proposal: Monark owned the transformer, Keegan owned data and baselines) because of scheduling and hardware (only Monark has a CUDA GPU). This was recorded in the interim report under "Challenges and changes".
 
 ## 3. Environment
 
@@ -45,7 +39,7 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
 - One `.psv` (pipe-separated) file per patient, one row per ICU hour. Row index = hour since ICU admission.
 - 40 variables plus `SepsisLabel`: 8 vital signs, 26 lab values, 6 demographic/administrative fields (Age, Gender, Unit1, Unit2, HospAdmTime, ICULOS).
 - `SepsisLabel` is already shifted by the challenge: it is 1 for hours from 6 hours before Sepsis-3 onset onward. Do not shift it again.
-- Expected size: about 20,336 patients in set A and 20,000 in set B. About 7% of patients ever have a positive label.
+- About 7% of patients ever have a positive label (8.8% in A, 5.7% in B); 2.2% of patient-hours in A and 1.4% in B are positive.
 
 ## 5. Design decisions (with reasons)
 
@@ -62,7 +56,7 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
    - The transformer sees a fixed 48-hour lookback window, (t-48, t], with observation times expressed relative to the current hour (values in [-47, 0]).
    - Baselines are also trained once WITH `ICULOS` (feature set `with_iculos`) only to measure how much the leak inflates scores. These runs are reported as a leak analysis, never as the main result.
    - Records are NOT truncated at 60 hours, because that would delete most positive hours of long-stay septic patients.
-9. **Patients positive at hour 0** (203 in A, 223 in B) are kept, as in the Challenge. No early warning is possible for them; mention this in the report.
+9. **Patients positive at hour 0** (203 in A, 223 in B) are kept, as in the Challenge. No early warning is possible for them.
 10. **EtCO2 dropped (decided 2026-10-29).** EtCO2 has zero observed values in hospital A (so no clip bounds, mean or std can be computed from A_train) but about 8% observed hours in hospital B. A model trained on A could never learn to use it, and at B test time it would only inject an untrained input. It is removed from all formats, leaving 33 dynamic variables. This is a cross-site difference worth reporting.
 11. **Time axis.** `ICULOS` always increases by exactly 1 per row, with a constant per-patient offset (records may start a few hours after ICU admission). The row index `hour` is the prediction time.
 
@@ -73,7 +67,7 @@ Note: these roles differ from the proposal (proposal: Monark owned the transform
 
 ### 6.2 Variable groups
 - Dynamic (33): vitals HR, O2Sat, Temp, SBP, MAP, DBP, Resp; labs BaseExcess, HCO3, FiO2, pH, PaCO2, SaO2, AST, BUN, Alkalinephos, Calcium, Chloride, Creatinine, Bilirubin_direct, Glucose, Lactate, Magnesium, Phosphate, Potassium, Bilirubin_total, TroponinI, Hct, Hgb, PTT, WBC, Fibrinogen, Platelets.
-- Static (5): Age, Gender, Unit1, Unit2, HospAdmTime.
+- Static (5): Age, Gender, Unit1, Unit2, HospAdmTime. With the derived `Unit_missing` flag (section 6.4), the models get 6 static inputs.
 - Excluded from inputs: ICULOS (leak, see decision 8), kept only in the grid for the `with_iculos` leak analysis. EtCO2 (never observed in hospital A, see decision 10), dropped entirely.
 - `data/processed/variables.json` maps each dynamic variable to an integer index 0 to 32 (order above).
 

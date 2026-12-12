@@ -35,7 +35,8 @@ Reddy 2022), adapted to hourly early warning. Each measurement in the last 48 ho
 token: variable embedding + continuous value embedding + continuous time embedding (time
 relative to the prediction hour). Two transformer encoder layers (d = 64, 4 heads) are pooled
 by a learned attention, combined with an embedding of the 6 static features, and mapped to a
-logit (87,905 parameters). A causality check runs before every set of predictions is written.
+logit (87,905 parameters). During training, a causality check confirms that no prediction
+changes when data outside its 48-hour window is changed.
 Details: `PROJECT_CONTEXT.md`, section 6.8; code: `src/models/`.
 
 ## Results
