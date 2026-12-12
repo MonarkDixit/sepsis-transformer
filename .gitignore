@@ -2,6 +2,7 @@
 /data/
 /results/
 __pycache__/
+/notebooks/
 .DS_Store
 
 # Trained models: only the final runs used in the report are committed.
