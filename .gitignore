@@ -1,7 +1,16 @@
 .venv/
 /data/
 /results/
-/checkpoints/
-*.pt
 __pycache__/
 .DS_Store
+
+# Trained models: only the final runs used in the report are committed.
+*.pt
+/checkpoints/*
+!/checkpoints/logreg.joblib
+!/checkpoints/xgb_seed4[2-6].joblib
+!/checkpoints/lstm_seed4[2-6].pt
+!/checkpoints/transformer_seed4[2-6].pt
+!/checkpoints/transformer_L1_seed4[2-4].pt
+!/checkpoints/transformer_notime_seed4[2-4].pt
+!/checkpoints/transformer_grid_seed4[2-4].pt

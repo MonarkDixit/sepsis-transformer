@@ -1,8 +1,8 @@
 pandas
 numpy
 scipy
-scikit-learn
-xgboost
+scikit-learn==1.7.2
+xgboost==3.2.0
 matplotlib
 pyarrow
 torch

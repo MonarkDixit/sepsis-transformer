@@ -7,6 +7,7 @@ with logistic regression, XGBoost and an LSTM. All models are trained on hospita
 on hospital B, which no model sees during training.
 
 **Course:** DATA/MSML 612, University of Maryland, Fall 2026 (Group 6)
+**Code:** https://github.com/MonarkDixit/sepsis-transformer
 
 Design decisions, data formats and run names are documented in `PROJECT_CONTEXT.md`. The
 figures and tables of the interim and final reports are in `docs/`.
@@ -54,6 +55,23 @@ Ablations (3 seeds each) are in `docs/final_report/tables/ablation.md`: grid inp
 triplets lowers B utility from 0.21 to 0.16, removing the time embedding lowers it to 0.04, and
 one encoder layer performs as well as two.
 
+## Reproduce the reported results in one command
+
+The trained models of every run in the results and ablation tables are in `checkpoints/`.
+One script sets up the environment, downloads the data, preprocesses it, runs every model on
+hospital A validation and test and hospital B, scores the predictions with the official
+utility and compares every number with the reported tables:
+
+    bash reproduce.sh          # Mac/Linux (needs Python 3.10+; on macOS also: brew install libomp)
+    .\reproduce.ps1            # Windows PowerShell
+
+It ends with `ALL RESULTS MATCH THE REPORT` (exit code 0) when every reproduced value is
+within 0.001 of the reported one, and writes the comparison to
+`results/reproduce/comparison.csv`. Add `--quick` to run only seed 42 of each model, and
+`--device cpu` to force the CPU. A run on new hardware differs from the reported numbers only
+by floating-point rounding. Training is not needed for this; retraining every model is
+described below.
+
 ## Setup
 
 Python 3.10. On a CUDA machine, install the CUDA build of PyTorch from pytorch.org first;
@@ -67,10 +85,11 @@ On macOS, XGBoost also needs OpenMP: `brew install libomp`.
 
 Run everything from the repo root as modules (`python -m ...`).
 
-## Reproducing the results
+## Retraining the models
 
-Training scripts write predictions to `results/predictions/`, run the evaluator automatically
-(A_val first, which sets the alert threshold) and save checkpoints to `checkpoints/`. Times are
+This replaces the committed checkpoints. Training scripts write predictions to
+`results/predictions/`, run the evaluator automatically (A_val first, which sets the alert
+threshold) and save checkpoints to `checkpoints/`. Times are
 for one NVIDIA RTX 4060 laptop GPU.
 
 **1. Data** (about 20 minutes to download)
@@ -129,10 +148,11 @@ script accepts `--train-frac 0.05`.
 
 **Reproducibility.** Splits are fixed in `configs/splits.json`, all normalization statistics
 come from hospital A train only, every run is seeded, and the alert threshold is chosen on
-hospital A validation before any test set is scored. Logistic regression and XGBoost give the
-same numbers on every run; GPU training of the neural models is not bit-for-bit
-deterministic, so their numbers can differ slightly from the tables, well within the
-seed-to-seed spread.
+hospital A validation before any test set is scored. Logistic regression and XGBoost retrain to the
+same numbers; GPU training of the neural models is not bit-for-bit deterministic, so
+retrained neural models can differ slightly from the tables, within the seed-to-seed
+spread. The committed checkpoints reproduce the tables exactly (see the one-command section
+above). scikit-learn and XGBoost are pinned to the versions that saved the baseline models.
 
 ## Data
 
